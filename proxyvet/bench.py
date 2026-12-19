@@ -37,11 +37,15 @@ def percentile(sorted_values: list[float], p: float) -> float:
     return sorted_values[lo] + (k - lo) * (sorted_values[hi] - sorted_values[lo])
 
 
-def rotation_rate(unique_ips: int, ok: int) -> float:
-    """Share of successful requests after the first that came from a new IP: 0% sticky, 100% fully rotating."""
-    if ok < 2:
+def rotation_rate(ips: list[str]) -> float:
+    """How often the exit IP differed from the previous successful request: 0% sticky, 100% new every time.
+
+    A pool of two IPs that alternate scores 100%, though it has only two IPs: read it with ``unique_ips``.
+    """
+    if len(ips) < 2:
         return 0.0
-    return round((unique_ips - 1) / (ok - 1) * 100, 1)
+    changes = sum(1 for a, b in zip(ips[:-1], ips[1:], strict=True) if a != b)
+    return round(changes / (len(ips) - 1) * 100, 1)
 
 
 async def _probe(proxy: Proxy, url: str, timeout: float) -> tuple[float, str | None, str | None, str | None]:
@@ -54,7 +58,10 @@ async def _probe(proxy: Proxy, url: str, timeout: float) -> tuple[float, str | N
             if r.status_code != 200:
                 return ms, None, None, PROXY_STATUS_ERRORS.get(r.status_code, f"http_{r.status_code}")
             body = r.json()
-            return ms, body.get("ip"), body.get("country"), None
+            if not isinstance(body, dict) or not isinstance(body.get("ip"), str):
+                return ms, None, None, "bad_response"
+            country = body.get("country")
+            return ms, body["ip"], country[:80] if isinstance(country, str) else None, None
     except Exception as exc:
         return (time.monotonic() - t0) * 1000, None, None, classify_exception(exc)[0]
 
@@ -89,7 +96,7 @@ async def bench(
             "max": round(lat[-1]),
         }
     out.unique_ips = len(ips)
-    out.rotation_rate = rotation_rate(len(ips), len(ok))
+    out.rotation_rate = rotation_rate([r[1] for r in ok])  # gather keeps launch order
     out.countries = dict(Counter(r[2] or "?" for r in ok).most_common())
     out.errors = dict(errors.most_common())
     return out

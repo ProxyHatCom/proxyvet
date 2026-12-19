@@ -83,7 +83,8 @@ class CheckResult:
     error_detail: str | None = None
     latency_ms: int | None = None
     exit_ip: str | None = None
-    country: str | None = None
+    country: str | None = None  # ISO code from IP intel; None when intel is off or failed
+    country_name: str | None = None  # as the echo named it
     expected_country: str | None = None
     country_match: bool | None = None
     city: str | None = None
@@ -114,7 +115,7 @@ def classify_exception(exc: BaseException) -> tuple[str, str]:
     if n == 28 or "timed out" in low or "timeout" in type(exc).__name__.lower():
         return "timeout", msg
     if n == 97 or "socks" in low:
-        if "auth" in low or "user/pass" in low or "username" in low:
+        if "auth" in low or "user/pass" in low or "username" in low or "rejected" in low:
             return "auth_failed", msg
         return "socks_error", msg
     if n == 5:
@@ -138,6 +139,9 @@ def assess_anonymity(
     ``origin`` is the judge's view of the client: the connecting IP last, any X-Forwarded-For
     entries the proxy added before it. A real IP of yours anywhere in the answer is a leak.
     """
+    # The judge answers through the proxy under test, so its JSON may be anything: keep strings only.
+    headers = {str(k): v if isinstance(v, str) else json.dumps(v) for k, v in headers.items()}
+    origin = origin if isinstance(origin, str) else None
     found = {k.lower(): v for k, v in headers.items() if k.lower() in PROXY_HEADERS}
     chain = [p.strip() for p in (origin or "").split(",") if p.strip()]
     if len(chain) > 1:
@@ -158,6 +162,11 @@ def assess_anonymity(
     else:
         level = "elite"
     return level, found, leaks
+
+
+def _text(value: Any, limit: int = 80) -> str | None:
+    """A short string from an answer the proxy could have rewritten, or None."""
+    return value[:limit] if isinstance(value, str) and value else None
 
 
 def _contains_ip(text: str, ip: str) -> bool:
@@ -185,18 +194,31 @@ def classify_site(status: int, headers: dict[str, str], body: str) -> tuple[str,
 async def detect_real_ips(timeout: float = 10.0) -> set[str]:
     """Your own public IPs (v4 and, if you have one, v6), fetched without the proxy."""
     ips: set[str] = set()
-    async with AsyncSession(timeout=timeout) as s:
+    # trust_env=False: an HTTP(S)_PROXY in the environment would report that proxy's IP as yours.
+    async with AsyncSession(timeout=timeout, trust_env=False) as s:
         results = await asyncio.gather(*(s.get(u) for u in REAL_IP_URLS), return_exceptions=True)
     for r in results:
         if isinstance(r, BaseException):
             continue
         try:
             ip = r.json().get("ip", "")
+            if not isinstance(ip, str):
+                continue
             ipaddress.ip_address(ip)
             ips.add(ip)
         except (ValueError, AttributeError, json.JSONDecodeError):
             continue
     return ips
+
+
+async def echo_reachable(url: str = ECHO_URL, timeout: float = 10.0) -> bool:
+    """Whether the echo answers without a proxy: tells "the echo is down" from "every proxy is dead"."""
+    try:
+        async with AsyncSession(timeout=timeout, trust_env=False) as s:
+            r = await s.get(url, http_version=CurlHttpVersion.V1_1)
+            return r.status_code == 200 and isinstance(r.json(), dict)
+    except Exception:
+        return False
 
 
 async def check_proxy(
@@ -233,6 +255,8 @@ async def check_proxy(
             return res
         try:
             echo = r.json()
+            if not isinstance(echo, dict) or not isinstance(echo.get("ip"), str):
+                raise TypeError("not an echo answer")
             res.exit_ip = echo["ip"]
             ipaddress.ip_address(res.exit_ip)
         except (ValueError, KeyError, TypeError, json.JSONDecodeError):
@@ -240,8 +264,8 @@ async def check_proxy(
             res.error_detail = "echo answer was not the expected JSON (a captive portal or a broken proxy?)"
             return res
         res.alive = True
-        res.city = echo.get("city") or None
-        res.country = echo.get("country") or None  # a name here; IP intel replaces it with the ISO code
+        res.city = _text(echo.get("city"))
+        res.country_name = _text(echo.get("country"))
         if real_ips and res.exit_ip in real_ips:
             res.leaks.append("no_ip_change")
 
@@ -258,7 +282,8 @@ async def check_proxy(
                 res.leaks.extend(x for x in leaks if x not in res.leaks)
             else:
                 # The judge is down: our echo still shows what the proxy added, except X-Forwarded-For.
-                level, found, leaks = assess_anonymity(echo.get("headers") or {}, None, real_ips or set())
+                eh = echo.get("headers")
+                level, found, leaks = assess_anonymity(eh if isinstance(eh, dict) else {}, None, real_ips or set())
                 res.anonymity = level if level != "elite" else "unknown"
                 res.proxy_headers = found
                 res.leaks.extend(x for x in leaks if x not in res.leaks)
