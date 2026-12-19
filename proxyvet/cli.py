@@ -199,16 +199,16 @@ async def _check_all(
     echo_url=ECHO_URL,
 ) -> list[CheckResult]:
     real_ips, echo_ok = await asyncio.gather(detect_real_ips(), echo_reachable(echo_url))
-    if not quiet:
-        if not real_ips:
-            err.print("[yellow]could not learn your own IP: the real-IP leak check is off for this run[/yellow]")
-        if not echo_ok:
-            err.print(
-                f"[yellow]the echo {echo_url} does not answer directly: if every proxy fails below, "
-                "the echo may be down, not the proxies (try --echo-url)[/yellow]"
-            )
-        if (expect_country or any(p.expected_country for _, p in items)) and not intel:
-            err.print("[yellow]--no-intel: country codes are unknown, so the country check is off[/yellow]")
+    # warnings go to stderr, so they are safe next to --json / --jsonl on stdout
+    if not real_ips:
+        err.print("[yellow]could not learn your own IP: the real-IP leak check is off for this run[/yellow]")
+    if not echo_ok:
+        err.print(
+            f"[yellow]the echo {echo_url} does not answer directly: if every proxy fails below, "
+            "the echo may be down, not the proxies (try --echo-url)[/yellow]"
+        )
+    if (expect_country or any(p.expected_country for _, p in items)) and not intel:
+        err.print("[yellow]--no-intel: country codes are unknown, so the country check is off[/yellow]")
 
     sem = asyncio.Semaphore(max(1, concurrency))
 

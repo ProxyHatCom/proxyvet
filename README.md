@@ -77,7 +77,9 @@ proxyvet google http://user:pass@host:8080 --samples 10 --channel chrome
 `python -m proxyvet` works too. Passwords are masked as `***` wherever proxyvet prints a proxy,
 including the JSON report and error messages; a username without a password is masked too, since that
 is usually an API key. Without a `scheme://` the password is taken literally (`:`, `@`, `?`, `#` are
-fine); inside a URL percent-encode them, as in any URL.
+fine); inside a URL percent-encode them, as in any URL. A short all-digit password in
+`host:port:user:pass` or `user:pass:host:port` can read either way when the host is a name, not an
+IP; write such a proxy as `scheme://user:pass@host:port`.
 
 ## What each check means
 

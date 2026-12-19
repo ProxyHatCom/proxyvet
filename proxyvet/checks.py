@@ -140,7 +140,7 @@ def assess_anonymity(
     entries the proxy added before it. A real IP of yours anywhere in the answer is a leak.
     """
     # The judge answers through the proxy under test, so its JSON may be anything: keep strings only.
-    headers = {str(k): v if isinstance(v, str) else json.dumps(v) for k, v in headers.items()}
+    headers = {str(k): v if isinstance(v, str) else json.dumps(v) for k, v in headers.items() if v is not None}
     origin = origin if isinstance(origin, str) else None
     found = {k.lower(): v for k, v in headers.items() if k.lower() in PROXY_HEADERS}
     chain = [p.strip() for p in (origin or "").split(",") if p.strip()]

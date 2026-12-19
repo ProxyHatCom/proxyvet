@@ -38,6 +38,16 @@ from proxyvet.proxy import _mask, parse_proxy, read_proxy_lines
         ("user:12/ab#c@h.example:8080", "http", "h.example", 8080, "user", "12/ab#c"),
         ("http://u:p@h.example:80/", "http", "h.example", 80, "u", "p"),
         ("myproxy:8080:user:p#w", "http", "myproxy", 8080, "user", "p#w"),
+        ("myproxy:8080:user:S3c@r3t", "http", "myproxy", 8080, "user", "S3c@r3t"),
+        ("1.2.3.4:8080:user:S3c://r3t", "http", "1.2.3.4", 8080, "user", "S3c://r3t"),
+        ("socks5://1.2.3.4:8080:user:S3c@r3t", "socks5", "1.2.3.4", 8080, "user", "S3c@r3t"),
+        ("http://gate.example.com:8080:user:p%40w", "http", "gate.example.com", 8080, "user", "p%40w"),
+        ("user:12345:1.2.3.4:8080", "http", "1.2.3.4", 8080, "user", "12345"),
+        ("u.ser:12345:1.2.3.4:8080", "http", "1.2.3.4", 8080, "u.ser", "12345"),
+        ("u.ser:12345:[2001:db8::1]:8080", "http", "2001:db8::1", 8080, "u.ser", "12345"),
+        ("1.2.3.4:8080:user:12345", "http", "1.2.3.4", 8080, "user", "12345"),
+        ("user:pa:ss:gate.example.com:8080", "http", "gate.example.com", 8080, "user", "pa:ss"),
+        ("user:1234@myproxy:8080", "http", "myproxy", 8080, "user", "1234"),
     ],
 )
 def test_parse_formats(raw, scheme, host, port, user, password):
@@ -76,12 +86,30 @@ def test_url_quotes_credentials():
         "http://u:secretpw@h:80?x=1",
         "1.2.3.4:99999999:u:secretpw",
         "socks9://u:secretpw@h:1",
+        "ftp://1.2.3.4:8080:user:secretpw",
     ],
 )
 def test_errors_do_not_echo_password(raw):
     with pytest.raises(ValueError) as e:
         parse_proxy(raw)
     assert "secretpw" not in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "1.2.3.4:8080:user:S3c://secretpw",
+        "user:S3c://secretpw@1.2.3.4:8080",
+        "socks5://1.2.3.4:8080:user:se@cretpw",
+        "myproxy:8080:user:se@cretpw",
+        "user:secretpw:1.2.3.4:8080",
+        "http://user:secretpw@[2001:db8::1]:8080",
+    ],
+)
+def test_str_never_shows_password(raw):
+    p = parse_proxy(raw)
+    assert p.password in ("S3c://secretpw", "se@cretpw", "secretpw")
+    assert "secretpw" not in str(p) and "cretpw" not in str(p) and "cretpw" not in _mask(raw)
 
 
 def test_mask():

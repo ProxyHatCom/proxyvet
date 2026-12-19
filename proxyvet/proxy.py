@@ -15,8 +15,40 @@ _SID_RE = re.compile(r"-sid-[^-]+")
 # host:port:... where host is an IP or a dotted name: the provider "host:port:user:pass" format.
 _HOST = r"(\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}|localhost|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)"
 _HOST_FIRST_RE = re.compile(rf"^{_HOST}:(\d{{1,5}}):(.+)$")
-# single-label host (``myproxy:8080:user:pass``) only when there is no ``@`` to make it ambiguous
-_LABEL_FIRST_RE = re.compile(r"^([A-Za-z0-9-]+):(\d{1,5}):([^@]+)$")
+# single-label host (``myproxy:8080:user:pass``); with an ``@`` only if the part after it has no port
+_LABEL_FIRST_RE = re.compile(r"^([A-Za-z0-9-]+):(\d{1,5}):(.+)$")
+# user:pass:host:port, with an IP or dotted host at the end
+_HOST_LAST_RE = re.compile(rf"^([^:@]+):(.+):{_HOST}:(\d{{1,5}})$")
+# an IP:port at the end wins over a dotted "host" at the start: ``u.ser:12345:1.2.3.4:8080``
+_IP_LAST_RE = re.compile(r"^([^:@\[]+):(.+):(\[[0-9a-fA-F:.]+\]|\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$")
+_IP_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*$")
+_AT_HOSTPORT_RE = re.compile(r"@(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):\d{1,5}/?$")
+
+
+def _split_scheme(s: str) -> tuple[str | None, str]:
+    """``(scheme, rest)`` if ``s`` starts with something that looks like a scheme, else ``(None, s)``.
+
+    ``://`` inside a password (``host:port:user:a://b``) is not a scheme.
+    """
+    head, sep, rest = s.partition("://")
+    if sep and _SCHEME_RE.match(head):
+        return head, rest
+    return None, s
+
+
+def _host_first(rest: str) -> re.Match[str] | None:
+    """Match ``host:port:user[:pass]`` unless the string reads as ``user:pass@host:port``."""
+    m = _HOST_FIRST_RE.match(rest)
+    if m:
+        ip_last = "@" not in rest and _IP_LAST_RE.match(rest)
+        return None if ip_last and not _IP_RE.match(m.group(1)) else m
+    m = _LABEL_FIRST_RE.match(rest)
+    if m and not _AT_HOSTPORT_RE.search(rest) and not ("@" not in rest and _HOST_LAST_RE.match(rest)):
+        return m
+    return None
+
+
 _HOSTPORT_RE = re.compile(r"(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?")
 
 
@@ -101,24 +133,24 @@ def parse_proxy(raw: str, default_scheme: str = "http") -> Proxy:
     if default_scheme not in SCHEMES:
         raise ValueError(f"unknown scheme {default_scheme!r}")
 
-    if "://" in s:
-        scheme, rest = s.split("://", 1)
-        decode = True
-    else:
-        scheme, rest = default_scheme, s
-        decode = False
-    scheme = scheme.lower()
+    found, rest = _split_scheme(s)
+    scheme = (found or default_scheme).lower()
     if scheme == "socks":
         scheme = "socks5"
     if scheme not in SCHEMES:
         raise ValueError(f"unsupported scheme in {_mask(raw)}; use one of {', '.join(SCHEMES)}")
 
     user = password = None
-    m = None if decode else _HOST_FIRST_RE.match(rest) or _LABEL_FIRST_RE.match(rest)
+    # provider formats are taken literally, even after a scheme; only a real URL is percent-decoded
+    m = _host_first(rest)
+    last = None if m or "@" in rest else _IP_LAST_RE.match(rest) or _HOST_LAST_RE.match(rest)
+    decode = found is not None and not m
     if m:  # host:port:user[:pass]
         hostport = f"{m.group(1)}:{m.group(2)}"
         user, sep, pw = m.group(3).partition(":")
         password = pw if sep else None
+    elif last:  # user:pass:host:port
+        user, password, hostport = last.group(1), last.group(2), f"{last.group(3)}:{last.group(4)}"
     else:
         userinfo, at, hostport = rest.rpartition("@")
         if at:
@@ -156,14 +188,14 @@ def _mask(raw: str) -> str:
 
     Only a leading ``scheme://``, ``host:port`` and the host part after the last ``@`` survive.
     """
-    s = raw.strip()
-    prefix = ""
-    if "://" in s:
-        scheme, s = s.split("://", 1)
-        prefix = scheme + "://"
-    m = _HOST_FIRST_RE.match(s) or _LABEL_FIRST_RE.match(s)
-    if m and not prefix:
-        return f"{m.group(1)}:{m.group(2)}:***"
+    found, s = _split_scheme(raw.strip())
+    prefix = f"{found}://" if found else ""
+    m = _host_first(s)
+    if m:
+        return f"{prefix}{m.group(1)}:{m.group(2)}:***"
+    last = None if "@" in s else _IP_LAST_RE.match(s) or _HOST_LAST_RE.match(s)
+    if last:
+        return f"{prefix}***:{last.group(3)}:{last.group(4)}"
     if "@" in s:
         tail = s.rpartition("@")[2]
         return prefix + ("***@" + tail if _HOSTPORT_RE.fullmatch(tail) else "***")
