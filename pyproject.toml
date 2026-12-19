@@ -1,0 +1,70 @@
+[build-system]
+requires = ["setuptools>=77.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proxyvet"
+version = "0.1.0"
+description = "Check proxies from the terminal: alive, anonymity, ASN and IP type, leaks, Cloudflare and Google pass, JSON."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+license-files = ["LICENSE"]
+keywords = ["proxy", "proxy-checker", "socks5", "anonymity", "cloudflare", "cli", "proxyhat", "residential-proxy"]
+authors = [
+    {name = "ProxyHat", email = "marketing@proxyhat.com"},
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Topic :: Internet :: Proxy Servers",
+    "Topic :: System :: Networking",
+    "Environment :: Console",
+]
+dependencies = [
+    "click>=8.1",
+    "rich>=13.0",
+    "curl_cffi>=0.11",
+]
+
+[project.optional-dependencies]
+browser = [
+    "patchright>=1.50",
+    "proxyhat>=0.5,<0.6",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "build>=1.0",
+    "ruff>=0.6",
+]
+
+[project.urls]
+Homepage = "https://github.com/ProxyHatCom/proxyvet"
+Repository = "https://github.com/ProxyHatCom/proxyvet"
+Issues = "https://github.com/ProxyHatCom/proxyvet/issues"
+Changelog = "https://github.com/ProxyHatCom/proxyvet/blob/main/CHANGELOG.md"
+
+[project.scripts]
+proxyvet = "proxyvet.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["proxyvet*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
