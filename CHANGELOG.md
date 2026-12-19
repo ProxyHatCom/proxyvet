@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 — 2026-12-20
+## 0.1.0 — 2026-12-19
 
 First release. Merges ipvet (IP reputation) and socks5-bench (proxy benchmark) into one checker.
 
