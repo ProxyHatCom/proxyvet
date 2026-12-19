@@ -9,5 +9,5 @@ First release. Merges ipvet (IP reputation) and socks5-bench (proxy benchmark) i
   `dns_local`); optional DNS blacklists (`--blacklists`), bot-protection site checks (`--cf`, `--site`) and a
   Google search in a real browser (`--google`); table, `--json`, `--jsonl`, `-o`, `--save-alive`; exit code 1
   when a proxy failed.
-- `proxyvet bench`: success rate, latency min/avg/p50/p95/max, unique IPs and rotation rate.
+- `proxyvet bench`: success rate, latency min/avg/p50/p95/max, unique IPs and how often the exit IP changes.
 - `proxyvet google`: Google pass rate over N fresh exits in a headed or headless browser (`proxyvet[browser]`).

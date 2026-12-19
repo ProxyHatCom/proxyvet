@@ -66,7 +66,7 @@ proxyvet check -f proxies.txt --cf --site https://example.com/ --blacklists --ex
 proxyvet check -f proxies.txt --json > report.json
 proxyvet check -f proxies.txt --jsonl | jq 'select(.alive) | .exit_ip'
 
-# success rate, latency percentiles and IP rotation of one proxy
+# success rate, latency percentiles and how often the exit IP changes
 proxyvet bench http://user:pass@host:8080 -n 50 -c 3
 
 # how often Google serves real results through it (real browser)
@@ -74,30 +74,41 @@ proxyvet google http://user:pass@host:8080 --samples 10 --channel chrome
 ```
 
 `proxyvet check` exits 1 if any proxy failed (use `--no-fail` to always exit 0), so it fits CI.
-`python -m proxyvet` works too. Passwords are masked as `***` everywhere proxyvet prints a proxy,
-including the JSON report.
+`python -m proxyvet` works too. Passwords are masked as `***` wherever proxyvet prints a proxy,
+including the JSON report and error messages; a username without a password is masked too, since that
+is usually an API key. Without a `scheme://` the password is taken literally (`:`, `@`, `?`, `#` are
+fine); inside a URL percent-encode them, as in any URL. A short all-digit password in
+`host:port:user:pass` or `user:pass:host:port` can read either way when the host is a name, not an
+IP; write such a proxy as `scheme://user:pass@host:port`.
 
 ## What each check means
 
 | Field | How it is measured |
 |---|---|
-| `alive`, `latency_ms`, `exit_ip` | One plain-HTTP request to an echo service (`checker-api.proxyhat.com`) through the proxy. |
+| `alive`, `latency_ms`, `exit_ip` | One plain-HTTP request to an echo service (`checker-api.proxyhat.com`, or your own with `--echo-url`) through the proxy. Before the run proxyvet checks that the echo answers without a proxy and warns if not, so a down echo is not mistaken for dead proxies. |
 | `error` | The proxy's own answer, translated: `auth_failed` (407), `no_balance` (402), `unavailable` (503), `rate_limited` (429), `timeout`, `refused`, `socks_error`, `proxy_dns`, `tls_error`, `connection_dropped`, `bad_response` (something answered, but not the echo: a captive portal or a broken proxy). |
-| `country`, `city`, `asn`, `isp`, `ip_type`, `flagged_proxy` | [ip-api.com](https://ip-api.com/) batch lookup of the exit IPs. `ip_type` is `mobile` if the carrier is mobile, else `datacenter` if the network is a hosting one, else `residential`. `flagged_proxy` is ip-api's own proxy/VPN flag, shown separately: many residential IPs carry it. |
+| `country`, `asn`, `isp`, `ip_type`, `flagged_proxy` | [ip-api.com](https://ip-api.com/) batch lookup of the exit IPs; `country` is an ISO code. `country_name` and `city` come from the echo service. `ip_type` is `mobile` if the carrier is mobile, else `datacenter` if the network is a hosting one, else `residential`. `flagged_proxy` is ip-api's own proxy/VPN flag, shown separately: many residential IPs carry it. |
 | `anonymity` | One plain-HTTP request to `httpbin.org/get`, which shows every header the proxy sent. `elite`: no proxy headers. `anonymous`: headers like `Via` or `X-Forwarded-For` that say a proxy is in use, but not your IP. `transparent`: your real IP is visible. |
 | `leaks` | `real_ip`: your IP reached the site. `no_ip_change`: the exit IP is your own IP. `proxy_credentials`: the proxy forwarded your `Proxy-Authorization` upstream. `dns_local`: you used `socks5://` or `socks4://`, so hostnames are resolved on your machine, outside the proxy; use `socks5h://` or `socks4a://` to resolve through it. |
-| `blacklists` | `--blacklists`: the exit IP in 10 DNS blacklists (IPv4 only). One hit is a signal, not proof: public resolvers sometimes get rate-limited answers. |
+| `blacklists` | `--blacklists`: the exit IP in 10 DNS blacklists (IPv4 only): `checked`, `listed`, `hits` and `errors` (lists that did not answer or refused your resolver; they count neither as clean nor as listed, the table shows them as `+N?`). One hit is a signal, not proof. |
 | `sites` | `--cf` / `--site`: `pass` (2xx/3xx), `challenge` (Cloudflare "Just a moment" / `cf-mitigated: challenge`), `blocked` (Cloudflare "Sorry, you have been blocked"), `denied` (any other refusal), `error` (no answer). `cloudflare` says whether Cloudflare served it. |
 | `google` | `--google` (1 search per proxy) or `proxyvet google` (N searches): a real browser runs a search. `served` = real results, `refused` = Google's /sorry page, `consent` = a consent wall, `empty` = a page without results. |
 
-Your real IP is learned at the start from `api.ipify.org` (v4 and v6), without the proxy.
+Your real IP is learned at the start from `api.ipify.org` (v4 and v6), directly: `HTTP(S)_PROXY`
+from the environment is ignored for it and for the echo check. The ip-api.com lookup does follow
+those variables, so it works behind a corporate proxy.
+
+`proxyvet bench` reports `unique_ips` and `rotation_rate`: the share of consecutive successful requests
+whose exit IP differs from the one before (`IP changes` in the table). A sticky session scores 0%,
+a per-request rotating gateway close to 100%.
 
 ## Honest notes
 
 - **ip-api.com's free tier is for non-commercial use** and allows 15 batches of 100 IPs a minute;
   proxyvet waits when the limit is reached. For commercial use set `IPAPI_KEY` to an
   [ip-api Pro](https://members.ip-api.com/) key (it also switches the lookup to HTTPS).
-  `--no-intel` skips the lookup; the country then comes from the echo service as a name.
+  `--no-intel` skips the lookup; then only `country_name` from the echo is known, and
+  `--expect-country` cannot be checked (proxyvet says so).
 - **Google refuses headless browsers almost always.** A plain HTTP request is useless too:
   Google answers 200 with a page that needs JavaScript. The only meaningful test is a real,
   headed browser, ideally real Chrome (`--channel chrome`); on a server run it under Xvfb

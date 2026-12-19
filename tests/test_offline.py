@@ -28,6 +28,26 @@ from proxyvet.proxy import _mask, parse_proxy, read_proxy_lines
         ("1.2.3.4:3128", "http", "1.2.3.4", 3128, None, None),
         ("http://u:p%40ss@h.example:80", "http", "h.example", 80, "u", "p@ss"),
         ("socks5h://[2001:db8::1]:1080", "socks5h", "2001:db8::1", 1080, None, None),
+        # provider format with a password or login that has : or @ in it
+        ("1.2.3.4:8080:user:hunter2:pw", "http", "1.2.3.4", 8080, "user", "hunter2:pw"),
+        ("1.2.3.4:8080:me@mail.com:hunter2pw", "http", "1.2.3.4", 8080, "me@mail.com", "hunter2pw"),
+        ("1.2.3.4:8080:user:pa@ss", "http", "1.2.3.4", 8080, "user", "pa@ss"),
+        ("gate.proxyhat.com:8080:user-country-us:p", "http", "gate.proxyhat.com", 8080, "user-country-us", "p"),
+        # without a scheme the password is literal, even with ? / # in it
+        ("user:1234?x@h.example:80", "http", "h.example", 80, "user", "1234?x"),
+        ("user:12/ab#c@h.example:8080", "http", "h.example", 8080, "user", "12/ab#c"),
+        ("http://u:p@h.example:80/", "http", "h.example", 80, "u", "p"),
+        ("myproxy:8080:user:p#w", "http", "myproxy", 8080, "user", "p#w"),
+        ("myproxy:8080:user:S3c@r3t", "http", "myproxy", 8080, "user", "S3c@r3t"),
+        ("1.2.3.4:8080:user:S3c://r3t", "http", "1.2.3.4", 8080, "user", "S3c://r3t"),
+        ("socks5://1.2.3.4:8080:user:S3c@r3t", "socks5", "1.2.3.4", 8080, "user", "S3c@r3t"),
+        ("http://gate.example.com:8080:user:p%40w", "http", "gate.example.com", 8080, "user", "p%40w"),
+        ("user:12345:1.2.3.4:8080", "http", "1.2.3.4", 8080, "user", "12345"),
+        ("u.ser:12345:1.2.3.4:8080", "http", "1.2.3.4", 8080, "u.ser", "12345"),
+        ("u.ser:12345:[2001:db8::1]:8080", "http", "2001:db8::1", 8080, "u.ser", "12345"),
+        ("1.2.3.4:8080:user:12345", "http", "1.2.3.4", 8080, "user", "12345"),
+        ("user:pa:ss:gate.example.com:8080", "http", "gate.example.com", 8080, "user", "pa:ss"),
+        ("user:1234@myproxy:8080", "http", "myproxy", 8080, "user", "1234"),
     ],
 )
 def test_parse_formats(raw, scheme, host, port, user, password):
@@ -54,16 +74,55 @@ def test_url_quotes_credentials():
     assert p.url == "http://u:p%3Aq%40r@h:1"
 
 
-@pytest.mark.parametrize("raw", ["ftp://u:p@h:1", "http://u:secretpw@h:notaport", "1.2.3.4:x:u:secretpw", "http://"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ftp://u:p@h:1",
+        "http://u:secretpw@h:notaport",
+        "1.2.3.4:x:u:secretpw",
+        "http://",
+        "u:secretpw",
+        "http://u:secretpw@h:80/path",
+        "http://u:secretpw@h:80?x=1",
+        "1.2.3.4:99999999:u:secretpw",
+        "socks9://u:secretpw@h:1",
+        "ftp://1.2.3.4:8080:user:secretpw",
+    ],
+)
 def test_errors_do_not_echo_password(raw):
     with pytest.raises(ValueError) as e:
         parse_proxy(raw)
     assert "secretpw" not in str(e.value)
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "1.2.3.4:8080:user:S3c://secretpw",
+        "user:S3c://secretpw@1.2.3.4:8080",
+        "socks5://1.2.3.4:8080:user:se@cretpw",
+        "myproxy:8080:user:se@cretpw",
+        "user:secretpw:1.2.3.4:8080",
+        "http://user:secretpw@[2001:db8::1]:8080",
+    ],
+)
+def test_str_never_shows_password(raw):
+    p = parse_proxy(raw)
+    assert p.password in ("S3c://secretpw", "se@cretpw", "secretpw")
+    assert "secretpw" not in str(p) and "cretpw" not in str(p) and "cretpw" not in _mask(raw)
+
+
 def test_mask():
-    assert _mask("u:secret@h:1") == "u:***@h:1"
-    assert _mask("h:1:u:secret") == "h:1:u:***"
+    assert _mask("u:secret@h:1") == "***@h:1"
+    assert _mask("1.2.3.4:1:u:secret") == "1.2.3.4:1:***"
+    assert _mask("1.2.3.4:8080:me@mail.com:secret") == "1.2.3.4:8080:***"
+    assert _mask("u:secret") == "u:***"
+    assert _mask("http://u:secret@h:1/x") == "http://***"
+
+
+def test_str_hides_username_without_password():
+    assert str(parse_proxy("http://APIKEY@h.example:80")) == "http://***@h.example:80"
+    assert str(parse_proxy("http://APIKEY:@h.example:80")) == "http://***@h.example:80"
 
 
 def test_read_lines_skips_comments():
@@ -100,6 +159,7 @@ def test_dns_local_only_for_plain_socks():
         ("curl: (56) CONNECT tunnel failed, response 418", "proxy_http_418"),
         ("curl: (28) Operation timed out after 15000 milliseconds", "timeout"),
         ("curl: (97) SOCKS5 server rejected user/pass", "auth_failed"),
+        ("curl: (97) User was rejected by the SOCKS5 server (1 1).", "auth_failed"),
         ("curl: (97) SOCKS5 connect failed", "socks_error"),
         ("curl: (7) Failed to connect: Connection refused", "refused"),
         ("curl: (5) Could not resolve proxy: nope", "proxy_dns"),
@@ -196,10 +256,25 @@ def test_parse_ipapi():
 
 
 def test_rotation_rate():
-    assert rotation_rate(1, 6) == 0.0
-    assert rotation_rate(9, 9) == 100.0
-    assert rotation_rate(1, 1) == 0.0
-    assert rotation_rate(3, 5) == 50.0
+    assert rotation_rate(["a"] * 6) == 0.0
+    assert rotation_rate(list("abcdefghi")) == 100.0
+    assert rotation_rate(["a"]) == 0.0
+    assert rotation_rate(["a", "b"] * 10) == 100.0  # two IPs that alternate still rotate every time
+    assert rotation_rate(list("aabbc")) == 50.0
+
+
+def test_hostile_judge_answer_does_not_crash():
+    level, found, _ = assess_anonymity({"X-Evil": 1, "Via": ["x"]}, 5, {"1.1.1.1"})
+    assert level == "anonymous" and found["via"] == '["x"]'
+
+
+def test_table_escapes_markup_from_answers():
+    from rich.console import Console
+
+    r = CheckResult(proxy="http://h:1", alive=True, exit_ip="9.9.9.9", country_name="[/x]", asn="AS2 Foo [/Bar]")
+    c = Console(record=True, width=200)
+    c.print(check_table([r]))
+    assert "[/Bar]" in c.export_text()
 
 
 def test_percentile():
@@ -286,6 +361,10 @@ def test_cli_check_uses_results(monkeypatch, tmp_path):
     async def fake_lookup(ips):
         return {}
 
+    async def fake_echo(url):
+        return True
+
+    monkeypatch.setattr(cli, "echo_reachable", fake_echo)
     monkeypatch.setattr(cli, "detect_real_ips", fake_real_ips)
     monkeypatch.setattr(cli, "check_proxy", fake_check)
     monkeypatch.setattr(cli, "lookup", fake_lookup)
@@ -297,3 +376,42 @@ def test_cli_check_uses_results(monkeypatch, tmp_path):
     assert good.read_text() == "u:pw@h:1\n"
     r = CliRunner().invoke(main, ["check", "h:1", "--jsonl", "--no-fail"])
     assert r.exit_code == 0 and json.loads(r.output.strip())["alive"] is True
+
+    async def crashing_check(p, **kw):
+        if p.port == 2:
+            raise TypeError("hostile answer")
+        return await fake_check(p, **kw)
+
+    monkeypatch.setattr(cli, "check_proxy", crashing_check)
+    r = CliRunner().invoke(main, ["check", "h:1", "h:2", "--json"])
+    data = json.loads(r.output)
+    assert r.exit_code == 1 and [d["error"] for d in data] == [None, "internal"]
+
+
+def test_cli_rejects_bad_values(tmp_path):
+    run = CliRunner().invoke
+    assert run(main, ["check", "-f", str(tmp_path / "missing.txt")]).exit_code == 2
+    assert run(main, ["check", "h:1", "--expect-country", "Germany"]).exit_code == 2
+    assert run(main, ["check", "h:1", "-c", "0"]).exit_code == 2
+    assert run(main, ["bench", "h:1", "-n", "-2"]).exit_code == 2
+    r = run(main, ["check", "1.2.3.4:8080:me@mail.com:hunter2pw:"])
+    assert "hunter2pw" not in r.output
+
+
+async def test_blacklists_count_errors_apart(monkeypatch):
+    import socket
+
+    from proxyvet import intel
+
+    async def fake_getaddrinfo(host, *a, **kw):
+        if host.endswith("zen.spamhaus.org"):
+            return [(0, 0, 0, "", ("127.255.255.254", 0))]
+        if host.endswith("bl.spamcop.net"):
+            raise OSError("network down")
+        raise socket.gaierror(socket.EAI_NONAME, "nx")
+
+    import asyncio
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_getaddrinfo)
+    out = await intel.check_blacklists("1.2.3.4")
+    assert out["listed"] == 0 and out["errors"] >= 1 and out["checked"] + out["errors"] == len(intel.BLACKLISTS)

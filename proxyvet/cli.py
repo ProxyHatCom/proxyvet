@@ -12,7 +12,7 @@ from rich.console import Console
 
 from proxyvet import __version__
 from proxyvet.bench import bench as run_bench
-from proxyvet.checks import DEFAULT_SITES, CheckResult, check_proxy, detect_real_ips
+from proxyvet.checks import DEFAULT_SITES, ECHO_URL, CheckResult, check_proxy, detect_real_ips, echo_reachable
 from proxyvet.intel import check_blacklists, lookup
 from proxyvet.output import check_summary, check_table, dumps, print_bench, print_google, to_dict
 from proxyvet.proxy import SCHEMES, Proxy, parse_proxy, read_proxy_lines
@@ -42,6 +42,29 @@ def _load(raw: tuple[str, ...], file: str | None, scheme: str) -> list[tuple[str
     return proxies
 
 
+def _country(ctx, param, value: str | None) -> str | None:
+    if value is None:
+        return None
+    if len(value) != 2 or not value.isalpha():
+        raise click.BadParameter("use a two-letter ISO code, e.g. DE")
+    return value.upper()
+
+
+def _need_browser() -> None:
+    """Fail before the run, not after it, when --google cannot work."""
+    try:
+        import patchright.async_api  # noqa: F401
+        import proxyhat.forwarder  # noqa: F401
+    except ImportError:
+        from proxyvet.google import INSTALL_HINT
+
+        raise click.ClickException(f"--google needs a browser: {INSTALL_HINT}") from None
+
+
+POSITIVE = click.IntRange(min=1)
+SECONDS = click.FloatRange(min=0, min_open=True)
+
+
 def _one(raw: str, scheme: str) -> Proxy:
     try:
         return parse_proxy(raw, scheme)
@@ -57,7 +80,13 @@ def main() -> None:
 
 @main.command()
 @click.argument("proxies", nargs=-1)
-@click.option("-f", "--file", "file", metavar="FILE", help="One proxy per line; '-' reads stdin.")
+@click.option(
+    "-f",
+    "--file",
+    "file",
+    type=click.Path(exists=True, dir_okay=False, allow_dash=True),
+    help="One proxy per line; '-' reads stdin.",
+)
 @click.option(
     "--scheme",
     type=click.Choice(SCHEMES),
@@ -65,8 +94,8 @@ def main() -> None:
     show_default=True,
     help="Scheme for lines that do not name one.",
 )
-@click.option("-c", "--concurrency", default=10, show_default=True, help="Proxies checked at once.")
-@click.option("--timeout", default=15.0, show_default=True, help="Seconds per request.")
+@click.option("-c", "--concurrency", type=POSITIVE, default=10, show_default=True, help="Proxies checked at once.")
+@click.option("--timeout", type=SECONDS, default=15.0, show_default=True, help="Seconds per request.")
 @click.option("--no-anonymity", is_flag=True, help="Skip the header/anonymity check.")
 @click.option("--no-intel", is_flag=True, help="Skip the ASN / IP-type lookup (ip-api.com).")
 @click.option("--blacklists", is_flag=True, help="Look the exit IPs up in 10 DNS blacklists.")
@@ -75,7 +104,8 @@ def main() -> None:
 @click.option("--google", is_flag=True, help="Run one real Google search per proxy in a browser (needs [browser]).")
 @click.option("--headed/--headless", default=None, help="Window for --google (default: headed if a display exists).")
 @click.option("--channel", default=None, help="Browser channel for --google, e.g. chrome.")
-@click.option("--expect-country", metavar="XX", help="Flag exits outside this country (ISO code).")
+@click.option("--expect-country", metavar="XX", callback=_country, help="Flag exits outside this country (ISO code).")
+@click.option("--echo-url", default=ECHO_URL, show_default=True, help='Plain-HTTP echo that answers {"ip": ...}.')
 @click.option("--json", "as_json", is_flag=True, help="Print a JSON array.")
 @click.option("--jsonl", is_flag=True, help="Print one JSON object per line.")
 @click.option("-o", "--output", metavar="FILE", help="Write the JSON report to FILE as well.")
@@ -96,6 +126,7 @@ def check(
     headed,
     channel,
     expect_country,
+    echo_url,
     as_json,
     jsonl,
     output,
@@ -110,6 +141,8 @@ def check(
     cat list.txt | proxyvet check --scheme socks5 --save-alive good.txt
     """
     items = _load(proxies, file, scheme)
+    if google:
+        _need_browser()
     sites = tuple(dict.fromkeys((DEFAULT_SITES if cf else ()) + tuple(extra_sites)))
     machine = as_json or jsonl
     results = asyncio.run(
@@ -125,6 +158,7 @@ def check(
             headed=headed,
             channel=channel,
             expect_country=expect_country,
+            echo_url=echo_url,
             quiet=machine,
         )
     )
@@ -149,19 +183,49 @@ def check(
 
 
 async def _check_all(
-    items, *, concurrency, timeout, anonymity, intel, blacklists, sites, google, headed, channel, expect_country, quiet
+    items,
+    *,
+    concurrency,
+    timeout,
+    anonymity,
+    intel,
+    blacklists,
+    sites,
+    google,
+    headed,
+    channel,
+    expect_country,
+    quiet,
+    echo_url=ECHO_URL,
 ) -> list[CheckResult]:
-    real_ips = await detect_real_ips()
-    if not real_ips and not quiet:
+    real_ips, echo_ok = await asyncio.gather(detect_real_ips(), echo_reachable(echo_url))
+    # warnings go to stderr, so they are safe next to --json / --jsonl on stdout
+    if not real_ips:
         err.print("[yellow]could not learn your own IP: the real-IP leak check is off for this run[/yellow]")
+    if not echo_ok:
+        err.print(
+            f"[yellow]the echo {echo_url} does not answer directly: if every proxy fails below, "
+            "the echo may be down, not the proxies (try --echo-url)[/yellow]"
+        )
+    if (expect_country or any(p.expected_country for _, p in items)) and not intel:
+        err.print("[yellow]--no-intel: country codes are unknown, so the country check is off[/yellow]")
 
     sem = asyncio.Semaphore(max(1, concurrency))
 
     async def one(p: Proxy) -> CheckResult:
         async with sem:
-            return await check_proxy(
-                p, timeout=timeout, real_ips=real_ips, anonymity=anonymity, sites=sites, expect_country=expect_country
-            )
+            try:
+                return await check_proxy(
+                    p,
+                    timeout=timeout,
+                    real_ips=real_ips,
+                    anonymity=anonymity,
+                    sites=sites,
+                    expect_country=expect_country,
+                    echo_url=echo_url,
+                )
+            except Exception as exc:  # one odd proxy must not lose the whole run
+                return CheckResult(proxy=str(p), error="internal", error_detail=exc.__class__.__name__)
 
     with err.status(f"checking {len(items)} proxies…") if not quiet else _null():
         results = list(await asyncio.gather(*(one(p) for _, p in items)))
@@ -179,15 +243,16 @@ async def _check_all(
                 i = info.get(r.exit_ip)
                 if not i:
                     continue
-                r.country = i.country or r.country
+                r.country = i.country
                 r.city = r.city or i.city
                 r.asn, r.isp, r.ip_type, r.flagged_proxy = i.asn, i.isp, i.ip_type, i.flagged_proxy
         for r in alive:
-            if r.expected_country and r.country and len(r.country) == 2:
+            if r.expected_country and r.country:
                 r.country_match = r.country.upper() == r.expected_country
 
         if blacklists and alive:
-            bl = await asyncio.gather(*(check_blacklists(ip) for ip in sorted({r.exit_ip for r in alive})))
+            slots = asyncio.Semaphore(20)
+            bl = await asyncio.gather(*(check_blacklists(ip, slots=slots) for ip in sorted({r.exit_ip for r in alive})))
             by_ip = dict(zip(sorted({r.exit_ip for r in alive}), bl, strict=True))
             for r in alive:
                 r.blacklists = by_ip.get(r.exit_ip)
@@ -199,9 +264,8 @@ async def _check_all(
                 if not r.alive:
                     continue
                 try:
-                    cc = r.country if r.country and len(r.country) == 2 else None
                     r.google = await google_check(
-                        p, samples=1, country=cc, headed=headed, channel=channel, fresh_exits=False
+                        p, samples=1, country=r.country, headed=headed, channel=channel, fresh_exits=False
                     )
                 except BrowserMissing as exc:
                     raise click.ClickException(str(exc)) from None
@@ -221,9 +285,9 @@ class _null:
 @main.command()
 @click.argument("proxy")
 @click.option("--scheme", type=click.Choice(SCHEMES), default="http", show_default=True)
-@click.option("-n", "--requests", default=20, show_default=True, help="Requests to send.")
-@click.option("-c", "--concurrency", default=3, show_default=True, help="Requests in flight at once.")
-@click.option("--timeout", default=15.0, show_default=True, help="Seconds per request.")
+@click.option("-n", "--requests", type=POSITIVE, default=20, show_default=True, help="Requests to send.")
+@click.option("-c", "--concurrency", type=POSITIVE, default=3, show_default=True, help="Requests in flight at once.")
+@click.option("--timeout", type=SECONDS, default=15.0, show_default=True, help="Seconds per request.")
 @click.option("--url", default=None, help='Echo URL that answers {"ip": ...} (default: ProxyHat\'s).')
 @click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 def bench(proxy, scheme, requests, concurrency, timeout, url, as_json):
@@ -245,14 +309,18 @@ def bench(proxy, scheme, requests, concurrency, timeout, url, as_json):
 @main.command()
 @click.argument("proxy")
 @click.option("--scheme", type=click.Choice(SCHEMES), default="http", show_default=True)
-@click.option("--samples", default=5, show_default=True, help="Searches, each from a fresh exit when possible.")
+@click.option(
+    "--samples", type=POSITIVE, default=5, show_default=True, help="Searches, each from a fresh exit when possible."
+)
 @click.option("--query", default="weather", show_default=True)
-@click.option("--country", metavar="XX", help="Country for locale/timezone (default: from the username).")
+@click.option(
+    "--country", metavar="XX", callback=_country, help="Country for locale/timezone (default: from the username)."
+)
 @click.option(
     "--headed/--headless", default=None, help="Default: headed if a display exists; headless is nearly always refused."
 )
 @click.option("--channel", default=None, help="Browser channel, e.g. chrome (real Chrome passes more often).")
-@click.option("--timeout", default=30.0, show_default=True, help="Seconds per search.")
+@click.option("--timeout", type=SECONDS, default=30.0, show_default=True, help="Seconds per search.")
 @click.option("--json", "as_json", is_flag=True, help="Print JSON.")
 def google(proxy, scheme, samples, query, country, headed, channel, timeout, as_json):
     """How often Google serves real results through this proxy (real browser, needs proxyvet[browser]).

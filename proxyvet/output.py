@@ -8,6 +8,7 @@ from dataclasses import asdict, is_dataclass
 from typing import Any
 
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from proxyvet.bench import BenchResult
@@ -65,7 +66,7 @@ def check_table(results: list[CheckResult]) -> Table:
     if show_bl:
         t.add_column("DNSBL", justify="right")
     for url in sites:
-        t.add_column(_short(url.split("//", 1)[-1].strip("/").removeprefix("www."), 14))
+        t.add_column(escape(_short(url.split("//", 1)[-1].strip("/").removeprefix("www."), 14)))
     if show_google:
         t.add_column("Google")
 
@@ -74,23 +75,27 @@ def check_table(results: list[CheckResult]) -> Table:
             status = f"[red]{r.error or 'dead'}[/red]"
         else:
             status = "[green]OK[/green]"
-        country = r.country
+        country = escape(r.country or r.country_name) if (r.country or r.country_name) else None
         if country and r.country_match is False:
             country = f"[red]{country}≠{r.expected_country}[/red]"
         row = [
-            r.proxy,
+            escape(r.proxy),
             status,
             f"{r.latency_ms} ms" if r.latency_ms is not None else "-",
-            r.exit_ip or "-",
+            escape(r.exit_ip or "-"),
             country or "-",
             r.ip_type or "-",
-            r.asn or r.isp or "-",
+            escape(r.asn or r.isp or "-"),
             _c(r.anonymity),
             ", ".join(r.leaks) if r.leaks else ("[green]none[/green]" if r.alive else "-"),
         ]
         if show_bl:
             bl = r.blacklists
-            row.append(f"{bl['listed']}/{bl['checked']}" if bl and bl.get("checked") else "-")
+            if bl and bl.get("checked"):
+                cell = f"{bl['listed']}/{bl['checked']}"
+                row.append(cell + (f" [yellow]+{bl['errors']}?[/yellow]" if bl.get("errors") else ""))
+            else:
+                row.append("[yellow]?[/yellow]" if bl and bl.get("errors") else "-")
         by_url = {s.url: s for s in r.sites}
         for url in sites:
             s = by_url.get(url)
@@ -122,23 +127,25 @@ def check_summary(results: list[CheckResult]) -> str:
 
 
 def print_bench(console: Console, b: BenchResult) -> None:
-    t = Table(title=f"Benchmark: {b.proxy}")
-    for col in ("OK/Fail", "Success", "Min", "Avg", "P50", "P95", "Max", "Unique IPs", "Rotation"):
+    t = Table(title=f"Benchmark: {escape(b.proxy)}")
+    for col in ("OK/Fail", "Success", "Min", "Avg", "P50", "P95", "Max", "Unique IPs", "IP changes"):
         t.add_column(col, justify="right")
     lat = b.latency_ms
     ms = [f"{lat[k]} ms" if lat else "-" for k in ("min", "avg", "p50", "p95", "max")]
     t.add_row(f"{b.ok}/{b.failed}", f"{b.success_rate}%", *ms, str(b.unique_ips), f"{b.rotation_rate}%")
     console.print(t)
     if b.countries:
-        console.print("Countries: " + ", ".join(f"{k} {v}" for k, v in b.countries.items()))
+        console.print("Countries: " + escape(", ".join(f"{k} {v}" for k, v in b.countries.items())))
     if b.errors:
         console.print("[red]Errors:[/red] " + ", ".join(f"{k} {v}" for k, v in b.errors.items()))
 
 
 def print_google(console: Console, proxy: str, g: dict) -> None:
-    console.print(f"Google through {proxy}")
-    console.print(f"  browser: {g['browser']}, country {g['country']}")
+    console.print(f"Google through {escape(proxy)}")
+    console.print(f"  browser: {escape(str(g['browser']))}, country {g['country']}")
     color = "green" if g["pass_rate"] >= 50 else "yellow" if g["pass_rate"] > 0 else "red"
-    console.print(f"  served {g['served']}/{g['samples']} = [{color}]{g['pass_rate']}%[/{color}]   {g['verdicts']}")
+    console.print(
+        f"  served {g['served']}/{g['samples']} = [{color}]{g['pass_rate']}%[/{color}]   {escape(str(g['verdicts']))}"
+    )
     if g.get("note"):
         console.print(f"  [yellow]note:[/yellow] {g['note']}")

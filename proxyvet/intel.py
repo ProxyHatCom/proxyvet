@@ -99,25 +99,42 @@ def _ttl(headers) -> int:
         return 60
 
 
-async def check_blacklists(ip: str, timeout: float = 5.0) -> dict:
-    """Ask the DNSBLs about an IPv4 address. A single listing is a signal, not proof."""
+# NXDOMAIN (and "no A record") is the only answer that means "not listed".
+_NOT_LISTED = {socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)}
+
+
+async def check_blacklists(ip: str, timeout: float = 5.0, slots: asyncio.Semaphore | None = None) -> dict:
+    """Ask the DNSBLs about an IPv4 address. A single listing is a signal, not proof.
+
+    ``checked`` counts the lists that answered; a list that timed out or failed goes to ``errors``.
+    getaddrinfo runs in the default thread pool, so for many IPs share one ``slots`` semaphore:
+    otherwise the last lookups time out while queued for a thread.
+    """
+    slots = slots or asyncio.Semaphore(len(BLACKLISTS))
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
-        return {"checked": 0, "listed": 0, "hits": [], "note": "not an IP"}
+        return {"checked": 0, "listed": 0, "errors": 0, "hits": [], "note": "not an IP"}
     if addr.version != 4:
-        return {"checked": 0, "listed": 0, "hits": [], "note": "IPv6 is not checked"}
+        return {"checked": 0, "listed": 0, "errors": 0, "hits": [], "note": "IPv6 is not checked"}
     rev = ".".join(reversed(ip.split(".")))
     loop = asyncio.get_running_loop()
 
-    async def one(name: str, zone: str) -> tuple[str, bool]:
-        try:
-            infos = await asyncio.wait_for(loop.getaddrinfo(f"{rev}.{zone}", None, family=socket.AF_INET), timeout)
-        except (OSError, asyncio.TimeoutError):
-            return name, False
-        # A real listing answers 127.0.0.x; other answers are resolver errors or NXDOMAIN hijacking.
-        return name, any(i[4][0].startswith("127.0.0.") for i in infos)
+    async def one(name: str, zone: str) -> tuple[str, bool | None]:
+        async with slots:
+            try:
+                infos = await asyncio.wait_for(loop.getaddrinfo(f"{rev}.{zone}", None, family=socket.AF_INET), timeout)
+            except socket.gaierror as exc:
+                return name, False if exc.errno in _NOT_LISTED else None
+            except (OSError, asyncio.TimeoutError):
+                return name, None
+        # A real listing answers 127.0.0.x; 127.255.255.x is the list refusing a public resolver.
+        addrs = [i[4][0] for i in infos]
+        if any(a.startswith("127.0.0.") for a in addrs):
+            return name, True
+        return name, None if any(a.startswith("127.255.255.") for a in addrs) else False
 
     results = await asyncio.gather(*(one(n, z) for n, z in BLACKLISTS))
     hits = [n for n, listed in results if listed]
-    return {"checked": len(results), "listed": len(hits), "hits": hits}
+    errors = sum(1 for _, listed in results if listed is None)
+    return {"checked": len(results) - errors, "listed": len(hits), "errors": errors, "hits": hits}
