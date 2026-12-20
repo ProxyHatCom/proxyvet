@@ -130,6 +130,19 @@ proxyvet knows the [ProxyHat](https://proxyhat.com/) username format:
   not the proxy, and proxyvet warns about it. Use different `-sid-` values for parallel work.
 - `no_balance` (HTTP 402) means the account or sub-user is out of traffic, not that the proxy is dead.
 
+## Use as a library
+
+These names are the stable Python API. Within 0.x they change only in a minor release (0.1 → 0.2), and
+the old name keeps working, with a deprecation warning, for one minor release. Pin `proxyvet>=0.1,<0.2`
+to be safe. Everything else, including the CLI internals, may change in any release.
+
+| Name | What it does |
+|---|---|
+| `proxyvet.proxy.parse_proxy(raw, default_scheme="http") -> Proxy` | Parses every format proxyvet reads; `Proxy.url` for curl, `str(proxy)` with the password masked. Raises `ValueError` without echoing the password. |
+| `proxyvet.checks.classify_exception(exc) -> (code, message)` | Turns a curl_cffi error into a short code: `timeout`, `refused`, `auth_failed`, `socks_error`, `proxy_dns`, `dns_error`, `tls_error`, `connection_dropped`, a `PROXY_STATUS_ERRORS` value, `proxy_http_<status>` or `error`. New codes may be added in any release: treat an unknown one like `error`. |
+| `proxyvet.checks.PROXY_STATUS_ERRORS` | HTTP status of a failed CONNECT → code. |
+| `proxyvet.checks.assess_anonymity(headers, origin, real_ips) -> (level, found_headers, leaks)` | `elite` / `anonymous` / `transparent` from what a plain-HTTP judge (httpbin-style `/get`) saw. Use an `http://` judge: through an HTTPS tunnel the proxy cannot add headers, so every proxy looks elite. `real_ips` must hold your own IPv4 and IPv6. |
+
 ## Development
 
 ```bash

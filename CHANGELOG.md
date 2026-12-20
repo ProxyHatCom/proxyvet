@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- README: "Use as a library" lists the stable Python API and its compatibility promise.
+
 ## 0.1.0 — 2026-12-19
 
 First release. Merges ipvet (IP reputation) and socks5-bench (proxy benchmark) into one checker.
