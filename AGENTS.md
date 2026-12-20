@@ -24,3 +24,4 @@ Live checks: run the CLI against a real proxy by hand; never commit credentials 
 - ProxyHat gateway: one sticky `-sid-` holds ~5 parallel tunnels; per-proxy checks stay sequential, bench warns above 4. 402 = out of traffic, 503 with `-norotate` = pinned IP offline.
 - ip-api free tier is non-commercial, HTTP only, 15 batches/min; `IPAPI_KEY` switches to Pro over HTTPS.
 - Version lives in both `pyproject.toml` and `proxyvet/__init__.py`; bump both and CHANGELOG. Release = push tag `vX.Y.Z` (PyPI trusted publishing, environment `pypi`, no tokens in the repo).
+- Library API (README "Use as a library"; guarded by `tests/test_public_api.py`): `checks.assess_anonymity`, `checks.classify_exception`, `checks.PROXY_STATUS_ERRORS`, `proxy.parse_proxy`, `proxy.Proxy`. free-proxy-list depends on them with `<0.2`: rename or reshape only in a minor bump, with a deprecated alias for one release. New error codes are fine.
