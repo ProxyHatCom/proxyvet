@@ -122,7 +122,7 @@ a per-request rotating gateway close to 100%.
 
 ## ProxyHat gateway users
 
-proxyvet knows the [ProxyHat](https://proxyhat.com/) username format:
+proxyvet knows the [ProxyHat](https://proxyhat.com/?utm_source=github&utm_medium=referral&utm_campaign=proxyvet) username format:
 
 - `user-country-us` sets the expected country: an exit elsewhere shows as `US≠DE` in red.
 - `proxyvet google` gives every sample a fresh `-sid-`, so N samples are N different exits.
